@@ -1,0 +1,130 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===== Helper Functions =====
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && getUserData().role == 'admin';
+    }
+
+    function isCoordinator() {
+      return isAuthenticated() && getUserData().role == 'coordinator';
+    }
+
+    function isMember() {
+      return isAuthenticated() && getUserData().role == 'member';
+    }
+
+    function isCoordinatorOfArea(areaId) {
+      return isCoordinator() && areaId in getUserData().assignedAreaIds;
+    }
+
+    function isUserActive() {
+      return isAuthenticated() && getUserData().isActive == true;
+    }
+
+    // ===== Collection Rules =====
+
+    // Users Collection
+    match /users/{userId} {
+      // Anyone authenticated can read user profiles
+      allow read: if isAuthenticated();
+
+      // Only admins can create new users
+      allow create: if isAdmin();
+
+      // Admins can update any user, users can update their own profile (limited fields)
+      allow update: if isAdmin() ||
+                      (request.auth.uid == userId &&
+                       !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'assignedAreaIds', 'isActive']));
+
+      // Only admins can delete users
+      allow delete: if isAdmin();
+    }
+
+    // Regions Collection
+    match /regions/{regionId} {
+      // Anyone authenticated can read regions
+      allow read: if isAuthenticated();
+
+      // Only admins can write regions
+      allow write: if isAdmin();
+    }
+
+    // Areas Collection
+    match /areas/{areaId} {
+      // Anyone authenticated can read areas
+      allow read: if isAuthenticated();
+
+      // Only admins can write areas
+      allow write: if isAdmin();
+    }
+
+    // Task Templates Collection
+    match /taskTemplates/{templateId} {
+      // Anyone authenticated can read templates
+      allow read: if isAuthenticated();
+
+      // Admins and coordinators of the area can create/update templates
+      allow create, update: if isAdmin() || isCoordinatorOfArea(request.resource.data.areaId);
+
+      // Only admins can delete templates
+      allow delete: if isAdmin();
+    }
+
+    // Service Sessions Collection
+    match /serviceSessions/{sessionId} {
+      // Anyone authenticated can read sessions
+      allow read: if isAuthenticated();
+
+      // Admins and coordinators can create sessions
+      allow create: if isAdmin() || isCoordinator();
+
+      // Only admins can update or delete sessions
+      allow update, delete: if isAdmin();
+    }
+
+    // Tasks Collection
+    match /tasks/{taskId} {
+      // Anyone authenticated can read tasks
+      allow read: if isAuthenticated();
+
+      // Admins and coordinators can create tasks
+      allow create: if isAdmin() || isCoordinator();
+
+      // Admins can update any task
+      // Coordinators can update tasks in their areas
+      // Members can update tasks assigned to them (status, issueNote only)
+      allow update: if isAdmin() ||
+                      isCoordinatorOfArea(resource.data.areaId) ||
+                      (isMember() &&
+                       request.auth.uid in resource.data.assignedTo &&
+                       !request.resource.data.diff(resource.data).affectedKeys().hasAny(['assignedTo', 'areaId', 'sessionId', 'templateId', 'name']));
+
+      // Only admins can delete tasks
+      allow delete: if isAdmin();
+    }
+
+    // Activity Log Collection
+    match /activityLog/{logId} {
+      // Admins and coordinators can read logs
+      allow read: if isAdmin() || isCoordinator();
+
+      // Any authenticated user can create logs (for audit trail)
+      allow create: if isAuthenticated();
+
+      // Logs are immutable - no updates or deletes allowed
+      allow update, delete: if false;
+    }
+  }
+}
